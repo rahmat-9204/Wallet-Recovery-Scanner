@@ -132,10 +132,6 @@ placeholder="۱۱ کلمه انگلیسی را با فاصله وارد کن"></
 <label class="small">حداکثر تاخیر (ms)</label>
 <input id="delayMax" type="number" value="5000" min="1000" max="120000" step="100">
 </div>
-<div>
-<label class="small">حداکثر چرخه Retry</label>
-<input id="maxRetry" type="number" value="3" min="1" max="10">
-</div>
 </div>
 
 <button id="start">شروع / ادامه اسکن</button>
@@ -166,7 +162,8 @@ placeholder="۱۱ کلمه انگلیسی را با فاصله وارد کن"></
 
 <p class="small">
 بررسی شبکه‌ها به صورت موازی انجام می‌شود.
-اگر کلمه‌ای در هر شبکه‌ای خطای شبکه (مثل 429) بگیرد، در لیست retry قرار می‌گیرد و در انتهای نوبت دوباره بررسی می‌شود.
+اگر کلمه‌ای خطای شبکه (مثل 429) بگیرد، در صف Retry ذخیره می‌شود و در انتهای نوبت یک بار دوباره بررسی می‌شود.
+اگر باز هم خطا داد، در صف می‌ماند و با «شروع» بعدی ادامه می‌دهد.
 </p>
 
 </main>
@@ -221,8 +218,11 @@ let resultsBalance  = [];
 let resultsHistory  = [];
 let resultsEmpty    = [];
 
-/* لیست کلماتی که در آن‌ها خطای شبکه رخ داده */
+/* صف Retry برای کلماتی که خطای شبکه داده‌اند */
 let retryQueue = [];   // [{words11, position, word, retryCount}]
+
+/* جلوگیری از ثبت تکراری در تاریخچه */
+let seenKeys = new Set();
 
 const MAX_LIMIT = 500;
 
@@ -267,18 +267,21 @@ function onRequestSuccess() {
     }
 }
 
+function isRateLimitError(err) {
+    const msg = String(err && (err.message || err)).toLowerCase();
+    return (
+        msg.includes("429") ||
+        msg.includes("rate limit") ||
+        msg.includes("too many request") ||
+        msg.includes("rate-limit")
+    );
+}
+
 function onRequestError(err) {
     consecutiveOK = 0;
-    const msg = String(err && (err.message || err)).toLowerCase();
-    const isRateLimit =
-        msg.includes("429") ||
-        msg.includes("rate") ||
-        msg.includes("too many") ||
-        msg.includes("limit") ||
-        msg.includes("timeout") ||
-        msg.includes("abort");
+    const isRL = isRateLimitError(err);
 
-    if (isRateLimit) {
+    if (isRL) {
         if (adaptiveDelayMs === 0) {
             const { mx } = getBaseDelayRange();
             adaptiveDelayMs = mx;
@@ -289,7 +292,7 @@ function onRequestError(err) {
             adaptiveDelayMs = BACKOFF_MAX_MS;
         }
     }
-    return isRateLimit;
+    return isRL;
 }
 
 /* ============ بارگذاری از localStorage ============ */
@@ -310,6 +313,16 @@ function loadAll() {
     try {
         retryQueue = JSON.parse(localStorage.getItem("wrs_retry") || "[]");
     } catch { retryQueue = []; }
+
+    // بازسازی seenKeys از نتایج ذخیره‌شده
+    seenKeys = new Set();
+    for (const list of [resultsBalance, resultsHistory, resultsEmpty]) {
+        for (const item of list) {
+            if (item.missing_word !== undefined && item.missing_position !== undefined) {
+                seenKeys.add(item.missing_position + ":" + item.missing_word);
+            }
+        }
+    }
 }
 
 function saveAll() {
@@ -907,7 +920,6 @@ function getHistoryInfo(result) {
 
 /* ============ بررسی یک عبارت ============ */
 
-// خروجی: { kind, hasNetworkError }
 async function processCandidate(candidateWords, position) {
     const mnemonic = candidateWords.join(" ");
     const seed = mnemonicToSeedSync(mnemonic);
@@ -945,7 +957,7 @@ async function processCandidate(candidateWords, position) {
             } catch (e) {
                 checks[name] = { error: String(e && (e.message || e)) };
                 onRequestError(e);
-                hasNetworkError = true;   // ⚡ این کلمه باید retry شود
+                hasNetworkError = true;
             }
         })();
     };
@@ -980,9 +992,16 @@ async function processCandidate(candidateWords, position) {
     return { result, kind, hasNetworkError };
 }
 
-/* ============ ثبت در لیست ============ */
+/* ============ ثبت در لیست (بدون تکرار) ============ */
 
 function recordResult(candidateWords, position, result, kind) {
+    const key = (position + 1) + ":" + candidateWords[position];
+
+    if (seenKeys.has(key)) {
+        return;   // قبلاً ثبت شده
+    }
+    seenKeys.add(key);
+
     const record = {
         missing_word: candidateWords[position],
         missing_position: position + 1,
@@ -1020,81 +1039,69 @@ function recordResult(candidateWords, position, result, kind) {
     }
 }
 
-/* ============ حلقه Retry ============ */
+/* ============ اجرای صف Retry (فقط یک بار در انتهای نوبت) ============ */
 
-async function runRetryQueue(maxRetry) {
+async function runRetryQueueOnce() {
     if (retryQueue.length === 0) return;
 
-    status("🔁 شروع Retry برای " + retryQueue.length + " کلمه...");
+    status("🔁 بررسی مجدد " + retryQueue.length + " کلمه‌ای که خطا دادند...");
 
-    for (let cycle = 1; cycle <= maxRetry; cycle++) {
+    // ⚡ یک تاخیر اضافی قبل از شروع
+    await new Promise(r => setTimeout(r, 3000));
+
+    const stillFailing = [];
+
+    for (let i = 0; i < retryQueue.length; i++) {
         if (stopFlag) {
-            status("⏹ Retry متوقف شد. " + retryQueue.length + " کلمه در صف.");
-            saveAll();
-            return;
+            // بقیه را دست‌نخورده نگه دار
+            for (let j = i; j < retryQueue.length; j++) {
+                stillFailing.push(retryQueue[j]);
+            }
+            break;
         }
-        if (retryQueue.length === 0) break;
+
+        const item = retryQueue[i];
 
         status(
-            "🔁 چرخه Retry " + cycle + "/" + maxRetry +
-            "\nکلمات در صف: " + retryQueue.length
+            "🔁 بررسی مجدد " + (i+1) + "/" + retryQueue.length +
+            "\nجایگاه: " + (item.position + 1) +
+            "\nکلمه: " + item.word
         );
 
-        // تاخیر اضافی بین چرخه‌ها
-        const cycleDelay = Math.min(3000 * cycle, 20000);
-        await new Promise(r => setTimeout(r, cycleDelay));
+        const candidateWords = item.words11.split(" ");
+        const candidate = candidateWords.slice();
+        candidate.splice(item.position, 0, item.word);
 
-        const stillFailing = [];
-
-        for (let i = 0; i < retryQueue.length; i++) {
-            if (stopFlag) break;
-
-            const item = retryQueue[i];
-
-            status(
-                "🔁 چرخه " + cycle + "/" + maxRetry +
-                " — کلمه " + (i+1) + "/" + retryQueue.length +
-                " — جایگاه " + (item.position + 1)
-            );
-
-            const candidateWords = item.words11.split(" ");
-            const candidate = candidateWords.slice();
-            candidate.splice(item.position, 0, item.word);
-
-            // بررسی مجدد checksum
-            if (!validateMnemonic(candidate.join(" "), wordlist)) {
-                continue; // این کلمه اصلاً معتبر نیست، رد شو
-            }
-
-            const { result, kind, hasNetworkError } =
-                await processCandidate(candidate, item.position);
-
-            if (hasNetworkError) {
-                stillFailing.push({
-                    ...item,
-                    retryCount: (item.retryCount || 0) + 1
-                });
-                // ⚡ به هیچ لیستی اضافه نمی‌شود، فقط retry
-            } else {
-                // موفق بود → ثبت کن
-                recordResult(candidate, item.position, result, kind);
-            }
+        // بررسی مجدد checksum
+        if (!validateMnemonic(candidate.join(" "), wordlist)) {
+            continue;
         }
 
-        retryQueue = stillFailing;
-        saveAll();
-        render();
+        const { result, kind, hasNetworkError } =
+            await processCandidate(candidate, item.position);
 
-        if (retryQueue.length === 0) {
-            status("✅ Retry کامل شد — همه کلمات بررسی شدند.");
-            return;
+        if (hasNetworkError) {
+            // ⚡ در صف می‌ماند
+            stillFailing.push({
+                ...item,
+                retryCount: (item.retryCount || 0) + 1
+            });
+        } else {
+            // موفق شد → ثبت کن
+            recordResult(candidate, item.position, result, kind);
         }
     }
 
-    if (retryQueue.length > 0) {
+    retryQueue = stillFailing;
+    saveAll();
+    render();
+
+    if (retryQueue.length === 0) {
+        status("✅ همه کلمات بررسی شدند.");
+    } else {
         status(
-            "⚠ بعد از " + maxRetry + " چرخه، " + retryQueue.length +
-            " کلمه هنوز بررسی نشده.\n«شروع» را بزن تا ادامه دهد."
+            "⚠ " + retryQueue.length + " کلمه هنوز خطا می‌دهند.\n" +
+            "در صف ذخیره شدند و با «شروع» بعدی ادامه می‌دهند."
         );
     }
 }
@@ -1126,7 +1133,6 @@ async function scan() {
 
     let cursor = getCursor();
     const limit = Math.max(1, Math.min(MAX_LIMIT, Number($("limit").value) || 5));
-    const maxRetry = Math.max(1, Math.min(10, Number($("maxRetry").value) || 3));
     let checked = 0;
 
     status("اسکن شروع شد...");
@@ -1184,9 +1190,9 @@ async function scan() {
             candidate.fill("");
         }
 
-        // پایان نوبت → اجرای Retry
+        // پایان نوبت → اجرای یک‌باره Retry
         if (!stopFlag && retryQueue.length > 0) {
-            await runRetryQueue(maxRetry);
+            await runRetryQueueOnce();
         }
 
         if (cursor.position >= 12) {
@@ -1237,6 +1243,7 @@ $("clear").onclick = () => {
         resultsHistory = [];
         resultsEmpty = [];
         retryQueue = [];
+        seenKeys = new Set();
         render();
         status("پیشرفت پاک شد.");
     }
