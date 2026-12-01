@@ -162,8 +162,7 @@ placeholder="۱۱ کلمه انگلیسی را با فاصله وارد کن"></
 
 <p class="small">
 بررسی شبکه‌ها به صورت موازی انجام می‌شود.
-اگر کلمه‌ای خطای شبکه (مثل 429) بگیرد، در صف Retry ذخیره می‌شود و در انتهای نوبت یک بار دوباره بررسی می‌شود.
-اگر باز هم خطا داد، در صف می‌ماند و با «شروع» بعدی ادامه می‌دهد.
+در صورت خطای شبکه (مثل 429)، تاخیر خودکار افزایش می‌یابد.
 </p>
 
 </main>
@@ -218,12 +217,6 @@ let resultsBalance  = [];
 let resultsHistory  = [];
 let resultsEmpty    = [];
 
-/* صف Retry برای کلماتی که خطای شبکه داده‌اند */
-let retryQueue = [];   // [{words11, position, word, retryCount}]
-
-/* جلوگیری از ثبت تکراری در تاریخچه */
-let seenKeys = new Set();
-
 const MAX_LIMIT = 500;
 
 /* ============ تاخیر تطبیقی ============ */
@@ -267,21 +260,16 @@ function onRequestSuccess() {
     }
 }
 
-function isRateLimitError(err) {
+function onRequestError(err) {
+    consecutiveOK = 0;
     const msg = String(err && (err.message || err)).toLowerCase();
-    return (
+    const isRateLimit =
         msg.includes("429") ||
         msg.includes("rate limit") ||
         msg.includes("too many request") ||
-        msg.includes("rate-limit")
-    );
-}
+        msg.includes("rate-limit");
 
-function onRequestError(err) {
-    consecutiveOK = 0;
-    const isRL = isRateLimitError(err);
-
-    if (isRL) {
+    if (isRateLimit) {
         if (adaptiveDelayMs === 0) {
             const { mx } = getBaseDelayRange();
             adaptiveDelayMs = mx;
@@ -292,7 +280,6 @@ function onRequestError(err) {
             adaptiveDelayMs = BACKOFF_MAX_MS;
         }
     }
-    return isRL;
 }
 
 /* ============ بارگذاری از localStorage ============ */
@@ -309,27 +296,12 @@ function loadAll() {
     try {
         resultsEmpty = JSON.parse(localStorage.getItem("wrs_empty") || "[]");
     } catch { resultsEmpty = []; }
-
-    try {
-        retryQueue = JSON.parse(localStorage.getItem("wrs_retry") || "[]");
-    } catch { retryQueue = []; }
-
-    // بازسازی seenKeys از نتایج ذخیره‌شده
-    seenKeys = new Set();
-    for (const list of [resultsBalance, resultsHistory, resultsEmpty]) {
-        for (const item of list) {
-            if (item.missing_word !== undefined && item.missing_position !== undefined) {
-                seenKeys.add(item.missing_position + ":" + item.missing_word);
-            }
-        }
-    }
 }
 
 function saveAll() {
     localStorage.setItem("wrs_balance", JSON.stringify(resultsBalance));
     localStorage.setItem("wrs_history", JSON.stringify(resultsHistory));
     localStorage.setItem("wrs_empty",   JSON.stringify(resultsEmpty));
-    localStorage.setItem("wrs_retry",   JSON.stringify(retryQueue));
 }
 
 loadAll();
@@ -941,7 +913,6 @@ async function processCandidate(candidateWords, position) {
     const USDC_BEP20 = "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d";
 
     const checks = {};
-    let hasNetworkError = false;
 
     const wrap = (name, fn) => {
         return (async () => {
@@ -957,7 +928,6 @@ async function processCandidate(candidateWords, position) {
             } catch (e) {
                 checks[name] = { error: String(e && (e.message || e)) };
                 onRequestError(e);
-                hasNetworkError = true;
             }
         })();
     };
@@ -986,124 +956,7 @@ async function processCandidate(candidateWords, position) {
         };
     }
 
-    const result = { addresses, checks };
-    const kind = classifyWallet(result);
-
-    return { result, kind, hasNetworkError };
-}
-
-/* ============ ثبت در لیست (بدون تکرار) ============ */
-
-function recordResult(candidateWords, position, result, kind) {
-    const key = (position + 1) + ":" + candidateWords[position];
-
-    if (seenKeys.has(key)) {
-        return;   // قبلاً ثبت شده
-    }
-    seenKeys.add(key);
-
-    const record = {
-        missing_word: candidateWords[position],
-        missing_position: position + 1,
-        addresses: result.addresses,
-        assets: {},
-        found_at: new Date().toISOString()
-    };
-
-    if (kind === "balance") {
-        record.assets = getPositiveAssets(result);
-        resultsBalance.push(record);
-    } else if (kind === "history") {
-        record.assets = getHistoryInfo(result);
-        resultsHistory.push(record);
-    } else {
-        record.assets = {};
-        resultsEmpty.push(record);
-    }
-
-    saveAll();
-    render();
-
-    if (kind === "balance") {
-        status(
-            "🟢 دارایی پیدا شد!\n" +
-            "کلمه: " + record.missing_word +
-            "\nجایگاه: " + record.missing_position
-        );
-    } else if (kind === "history") {
-        status(
-            "🔵 ولت با تاریخچه پیدا شد (بدون موجودی)\n" +
-            "کلمه: " + record.missing_word +
-            "\nجایگاه: " + record.missing_position
-        );
-    }
-}
-
-/* ============ اجرای صف Retry (فقط یک بار در انتهای نوبت) ============ */
-
-async function runRetryQueueOnce() {
-    if (retryQueue.length === 0) return;
-
-    status("🔁 بررسی مجدد " + retryQueue.length + " کلمه‌ای که خطا دادند...");
-
-    // ⚡ یک تاخیر اضافی قبل از شروع
-    await new Promise(r => setTimeout(r, 3000));
-
-    const stillFailing = [];
-
-    for (let i = 0; i < retryQueue.length; i++) {
-        if (stopFlag) {
-            // بقیه را دست‌نخورده نگه دار
-            for (let j = i; j < retryQueue.length; j++) {
-                stillFailing.push(retryQueue[j]);
-            }
-            break;
-        }
-
-        const item = retryQueue[i];
-
-        status(
-            "🔁 بررسی مجدد " + (i+1) + "/" + retryQueue.length +
-            "\nجایگاه: " + (item.position + 1) +
-            "\nکلمه: " + item.word
-        );
-
-        const candidateWords = item.words11.split(" ");
-        const candidate = candidateWords.slice();
-        candidate.splice(item.position, 0, item.word);
-
-        // بررسی مجدد checksum
-        if (!validateMnemonic(candidate.join(" "), wordlist)) {
-            continue;
-        }
-
-        const { result, kind, hasNetworkError } =
-            await processCandidate(candidate, item.position);
-
-        if (hasNetworkError) {
-            // ⚡ در صف می‌ماند
-            stillFailing.push({
-                ...item,
-                retryCount: (item.retryCount || 0) + 1
-            });
-        } else {
-            // موفق شد → ثبت کن
-            recordResult(candidate, item.position, result, kind);
-        }
-    }
-
-    retryQueue = stillFailing;
-    saveAll();
-    render();
-
-    if (retryQueue.length === 0) {
-        status("✅ همه کلمات بررسی شدند.");
-    } else {
-        status(
-            "⚠ " + retryQueue.length + " کلمه هنوز خطا می‌دهند.\n" +
-            "در صف ذخیره شدند و با «شروع» بعدی ادامه می‌دهند."
-        );
-    }
+    return { addresses, checks };
 }
 
 /* ============ اسکنر اصلی ============ */
@@ -1165,24 +1018,46 @@ async function scan() {
                 "\nتاخیر فعلی: " + mn + "–" + mx + " ms" +
                 (adaptiveDelayMs > 0
                     ? "\n⚠ افزایش تاخیر: +" + adaptiveDelayMs + " ms"
-                    : "") +
-                "\n📋 صف Retry: " + retryQueue.length
+                    : "")
             );
 
-            const { result, kind, hasNetworkError } =
-                await processCandidate(candidate, cursor.position);
+            const result = await processCandidate(candidate, cursor.position);
+            const kind = classifyWallet(result);
 
-            if (hasNetworkError) {
-                // به صف retry اضافه کن
-                retryQueue.push({
-                    words11: words.join(" "),
-                    position: cursor.position,
-                    word: wordlist[cursor.index],
-                    retryCount: 0
-                });
-                saveAll();
+            const record = {
+                missing_word: candidate[cursor.position],
+                missing_position: cursor.position + 1,
+                addresses: result.addresses,
+                assets: {},
+                found_at: new Date().toISOString()
+            };
+
+            if (kind === "balance") {
+                record.assets = getPositiveAssets(result);
+                resultsBalance.push(record);
+            } else if (kind === "history") {
+                record.assets = getHistoryInfo(result);
+                resultsHistory.push(record);
             } else {
-                recordResult(candidate, cursor.position, result, kind);
+                record.assets = {};
+                resultsEmpty.push(record);
+            }
+
+            saveAll();
+            render();
+
+            if (kind === "balance") {
+                status(
+                    "🟢 دارایی پیدا شد!\n" +
+                    "کلمه: " + record.missing_word +
+                    "\nجایگاه: " + record.missing_position
+                );
+            } else if (kind === "history") {
+                status(
+                    "🔵 ولت با تاریخچه پیدا شد (بدون موجودی)\n" +
+                    "کلمه: " + record.missing_word +
+                    "\nجایگاه: " + record.missing_position
+                );
             }
 
             cursor.index++;
@@ -1190,21 +1065,14 @@ async function scan() {
             candidate.fill("");
         }
 
-        // پایان نوبت → اجرای یک‌باره Retry
-        if (!stopFlag && retryQueue.length > 0) {
-            await runRetryQueueOnce();
-        }
-
         if (cursor.position >= 12) {
-            status("بررسی تمام جایگاه‌ها پایان یافت." +
-                (retryQueue.length > 0 ? "\n⚠ " + retryQueue.length + " کلمه در Retry باقی ماند." : ""));
+            status("بررسی تمام جایگاه‌ها پایان یافت.");
         } else if (stopFlag) {
             status("اسکن متوقف شد؛ پیشرفت ذخیره شد.");
         } else {
             status(
                 "این نوبت تمام شد.\n" +
                 checked + " عبارت معتبر بررسی شد.\n" +
-                (retryQueue.length > 0 ? "📋 " + retryQueue.length + " کلمه در Retry باقی ماند.\n" : "") +
                 "برای ادامه دوباره شروع را بزن."
             );
         }
@@ -1238,12 +1106,9 @@ $("clear").onclick = () => {
         localStorage.removeItem("wrs_balance");
         localStorage.removeItem("wrs_history");
         localStorage.removeItem("wrs_empty");
-        localStorage.removeItem("wrs_retry");
         resultsBalance = [];
         resultsHistory = [];
         resultsEmpty = [];
-        retryQueue = [];
-        seenKeys = new Set();
         render();
         status("پیشرفت پاک شد.");
     }
