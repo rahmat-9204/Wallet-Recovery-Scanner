@@ -13,7 +13,7 @@ body {
     padding: 15px;
 }
 main {
-    max-width: 800px;
+    max-width: 900px;
     margin: auto;
     background: white;
     padding: 18px;
@@ -64,16 +64,10 @@ button {
     text-align: left;
     overflow-wrap: anywhere;
 }
-.result.with-balance {
-    border-right: 5px solid #16834a;
-}
-.result.with-history {
-    border-right: 5px solid #1556b8;
-}
-.result.empty {
-    border-right: 5px solid #999;
-    opacity: 0.85;
-}
+.result.with-balance { border-right: 5px solid #16834a; }
+.result.with-history { border-right: 5px solid #1556b8; }
+.result.empty { border-right: 5px solid #999; opacity: 0.85; }
+.result.needs-manual { border-right: 5px solid #d97706; background: #fffbeb; }
 .section-title {
     padding: 12px;
     border-radius: 8px;
@@ -84,6 +78,7 @@ button {
 .section-balance { background: #16834a; }
 .section-history { background: #1556b8; }
 .section-empty   { background: #666; }
+.section-manual  { background: #d97706; }
 .small {
     font-size: 13px;
     color: #667085;
@@ -95,6 +90,41 @@ button {
     flex-wrap: wrap;
 }
 .row > div { flex: 1; min-width: 180px; }
+.manual-net {
+    margin-top: 8px;
+    padding: 8px;
+    background: #fff;
+    border-radius: 6px;
+    border: 1px solid #e5e7eb;
+}
+.manual-net h5 {
+    margin: 0 0 4px;
+    font-size: 13px;
+    color: #1556b8;
+    direction: rtl;
+    text-align: right;
+}
+.manual-net .addr {
+    font-family: monospace;
+    font-size: 12px;
+    word-break: break-all;
+    color: #172033;
+}
+.manual-net .explorer {
+    display: inline-block;
+    margin-top: 4px;
+    font-size: 12px;
+    color: #1556b8;
+    text-decoration: underline;
+}
+.manual-net .error-msg {
+    color: #a52a2a;
+    font-size: 12px;
+    font-family: monospace;
+    direction: ltr;
+    text-align: left;
+    margin-top: 2px;
+}
 </style>
 </head>
 
@@ -103,7 +133,7 @@ button {
 
 <h2>Wallet Recovery Scanner</h2>
 
-<p>بررسی عبارت‌های معتبر، دارایی‌ها و تاریخچه تراکنش‌ها.</p>
+<p>بررسی عبارت‌های معتبر، دارایی‌ها، تاریخچه تراکنش‌ها و عبارت‌های دارای خطای شبکه.</p>
 
 <div class="warning">
 <strong>هشدار امنیتی:</strong>
@@ -160,9 +190,16 @@ placeholder="۱۱ کلمه انگلیسی را با فاصله وارد کن"></
 </div>
 <div id="resultsEmpty"></div>
 
+<!-- ============ بخش ۴: نیازمند بررسی دستی ============ -->
+<div class="section-title section-manual">
+⚠ نیازمند بررسی دستی — خطای شبکه (<span id="countManual">0</span>)
+</div>
+<div id="resultsManual"></div>
+
 <p class="small">
 بررسی شبکه‌ها به صورت موازی انجام می‌شود.
-در صورت خطای شبکه (مثل 429)، تاخیر خودکار افزایش می‌یابد.
+اگر بعضی شبکه‌ها خطای شبکه (مثل 429) بدهند، عبارت در بخش «نیازمند بررسی دستی» قرار می‌گیرد
+و آدرس عمومی هر شبکه + لینک کاوشگر نمایش داده می‌شود تا خودت بررسی کنی.
 </p>
 
 </main>
@@ -212,10 +249,11 @@ const $ = id => document.getElementById(id);
 let stopFlag = false;
 let running = false;
 
-/* سه دسته ذخیره‌سازی */
+/* چهار دسته ذخیره‌سازی */
 let resultsBalance  = [];
 let resultsHistory  = [];
 let resultsEmpty    = [];
+let resultsManual   = [];   // نیازمند بررسی دستی (خطای شبکه)
 
 const MAX_LIMIT = 500;
 
@@ -296,12 +334,17 @@ function loadAll() {
     try {
         resultsEmpty = JSON.parse(localStorage.getItem("wrs_empty") || "[]");
     } catch { resultsEmpty = []; }
+
+    try {
+        resultsManual = JSON.parse(localStorage.getItem("wrs_manual") || "[]");
+    } catch { resultsManual = []; }
 }
 
 function saveAll() {
     localStorage.setItem("wrs_balance", JSON.stringify(resultsBalance));
     localStorage.setItem("wrs_history", JSON.stringify(resultsHistory));
     localStorage.setItem("wrs_empty",   JSON.stringify(resultsEmpty));
+    localStorage.setItem("wrs_manual",  JSON.stringify(resultsManual));
 }
 
 loadAll();
@@ -637,9 +680,15 @@ async function checkUSDC_SOL(ownerAddress) {
 function classifyWallet(result) {
     let hasBalance = false;
     let hasHistory = false;
+    let hasError = false;
 
     for (const [network, data] of Object.entries(result.checks)) {
-        if (!data || data.error) continue;
+        if (!data) continue;
+        if (data.error) {
+            // "stopped" به‌خاطر توقف کاربر است، خطای شبکه نیست
+            if (data.error !== "stopped") hasError = true;
+            continue;
+        }
 
         if (network.startsWith("BTC_")) {
             if (Number(data.balance_satoshis || 0) > 0) hasBalance = true;
@@ -662,9 +711,39 @@ function classifyWallet(result) {
         }
     }
 
+    // ⚡ اگر هر شبکه‌ای خطای شبکه داد، به بخش «نیازمند بررسی دستی» می‌رود
+    if (hasError) return "manual";
     if (hasBalance) return "balance";
     if (hasHistory) return "history";
     return "empty";
+}
+
+/* ============ کاوشگرها ============ */
+
+function getExplorerUrl(network, address) {
+    switch (network) {
+        case "BTC_Legacy":
+        case "BTC_NestedSegWit":
+            return "https://mempool.space/address/" + address;
+        case "BTC_NativeSegWit":
+            return "https://mempool.space/address/" + address;
+        case "ETH":
+        case "USDT_ERC20":
+        case "USDC_ERC20":
+            return "https://etherscan.io/address/" + address;
+        case "BNB":
+        case "USDT_BEP20":
+        case "USDC_BEP20":
+            return "https://bscscan.com/address/" + address;
+        case "TRON":
+        case "USDT_TRC20":
+            return "https://tronscan.org/#/address/" + address;
+        case "SOL":
+        case "USDC_SOL":
+            return "https://solscan.io/account/" + address;
+        default:
+            return null;
+    }
 }
 
 /* ============ نمایش ============ */
@@ -673,12 +752,14 @@ function renderCard(item, kind) {
     const box = document.createElement("div");
     box.className = "result " +
         (kind === "balance" ? "with-balance" :
-         kind === "history" ? "with-history" : "empty");
+         kind === "history" ? "with-history" :
+         kind === "manual" ? "needs-manual" : "empty");
 
     const title = document.createElement("h3");
     title.textContent =
         kind === "balance" ? "🟢 ولت با موجودی" :
         kind === "history" ? "🔵 ولت با تاریخچه (بدون موجودی)" :
+        kind === "manual" ? "⚠ نیازمند بررسی دستی (خطای شبکه)" :
                              "⚪ ولت خالی";
     box.appendChild(title);
 
@@ -690,6 +771,74 @@ function renderCard(item, kind) {
     position.textContent = "جایگاه کلمه: " + item.missing_position;
     box.appendChild(position);
 
+    // ============ بخش ویژه برای حالت manual ============
+    if (kind === "manual") {
+        // برای هر شبکه یک کارت با آدرس + لینک کاوشگر نمایش بده
+        for (const [network, address] of Object.entries(item.addresses || {})) {
+            const netBox = document.createElement("div");
+            netBox.className = "manual-net";
+
+            const netTitle = document.createElement("h5");
+            netTitle.textContent = network;
+            netBox.appendChild(netTitle);
+
+            const addrEl = document.createElement("div");
+            addrEl.className = "addr";
+            addrEl.textContent = address;
+            netBox.appendChild(addrEl);
+
+            const explorer = getExplorerUrl(network, address);
+            if (explorer) {
+                const link = document.createElement("a");
+                link.className = "explorer";
+                link.href = explorer;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                link.textContent = "🔍 مشاهده در کاوشگر";
+                netBox.appendChild(link);
+            }
+
+            // اگر این شبکه خطا داشت، پیام خطا را نشان بده
+            const checkData = item.checks && item.checks[network];
+            if (checkData && checkData.error) {
+                const errEl = document.createElement("div");
+                errEl.className = "error-msg";
+                errEl.textContent = "خطا: " + checkData.error;
+                netBox.appendChild(errEl);
+            }
+
+            box.appendChild(netBox);
+        }
+
+        // نمایش USDT TRC20 هم اگر خطا داشت
+        if (item.checks && item.checks.USDT_TRC20 && item.checks.USDT_TRC20.error) {
+            const netBox = document.createElement("div");
+            netBox.className = "manual-net";
+            const netTitle = document.createElement("h5");
+            netTitle.textContent = "USDT_TRC20";
+            netBox.appendChild(netTitle);
+            const addrEl = document.createElement("div");
+            addrEl.className = "addr";
+            addrEl.textContent = item.addresses.TRON;
+            netBox.appendChild(addrEl);
+            const link = document.createElement("a");
+            link.className = "explorer";
+            link.href = "https://tronscan.org/#/address/" + item.addresses.TRON;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = "🔍 مشاهده در کاوشگر";
+            netBox.appendChild(link);
+            const errEl = document.createElement("div");
+            errEl.className = "error-msg";
+            errEl.textContent = "خطا: " + item.checks.USDT_TRC20.error;
+            netBox.appendChild(errEl);
+            box.appendChild(netBox);
+        }
+
+        return box;
+    }
+
+    // ============ بخش عادی (balance / history / empty) ============
     for (const [network, asset] of Object.entries(item.assets || {})) {
         const section = document.createElement("div");
         section.style.borderTop = "1px solid #ddd";
@@ -763,6 +912,12 @@ function render() {
     $("countEmpty").textContent = resultsEmpty.length;
     for (const item of resultsEmpty.slice().reverse()) {
         $("resultsEmpty").appendChild(renderCard(item, "empty"));
+    }
+
+    $("resultsManual").innerHTML = "";
+    $("countManual").textContent = resultsManual.length;
+    for (const item of resultsManual.slice().reverse()) {
+        $("resultsManual").appendChild(renderCard(item, "manual"));
     }
 }
 
@@ -1028,6 +1183,7 @@ async function scan() {
                 missing_word: candidate[cursor.position],
                 missing_position: cursor.position + 1,
                 addresses: result.addresses,
+                checks: result.checks,   // ⚡ برای نمایش خطاها در بخش manual
                 assets: {},
                 found_at: new Date().toISOString()
             };
@@ -1038,6 +1194,9 @@ async function scan() {
             } else if (kind === "history") {
                 record.assets = getHistoryInfo(result);
                 resultsHistory.push(record);
+            } else if (kind === "manual") {
+                // ⚡ هیچ asset‌ای ثبت نمی‌شود، فقط آدرس‌ها + checks (برای نمایش خطا)
+                resultsManual.push(record);
             } else {
                 record.assets = {};
                 resultsEmpty.push(record);
@@ -1057,6 +1216,13 @@ async function scan() {
                     "🔵 ولت با تاریخچه پیدا شد (بدون موجودی)\n" +
                     "کلمه: " + record.missing_word +
                     "\nجایگاه: " + record.missing_position
+                );
+            } else if (kind === "manual") {
+                status(
+                    "⚠ عبارت نیازمند بررسی دستی (خطای شبکه)\n" +
+                    "کلمه: " + record.missing_word +
+                    "\nجایگاه: " + record.missing_position +
+                    "\nآدرس‌ها در بخش «نیازمند بررسی دستی» ذخیره شد."
                 );
             }
 
@@ -1106,9 +1272,11 @@ $("clear").onclick = () => {
         localStorage.removeItem("wrs_balance");
         localStorage.removeItem("wrs_history");
         localStorage.removeItem("wrs_empty");
+        localStorage.removeItem("wrs_manual");
         resultsBalance = [];
         resultsHistory = [];
         resultsEmpty = [];
+        resultsManual = [];
         render();
         status("پیشرفت پاک شد.");
     }
@@ -1118,14 +1286,45 @@ $("clear").onclick = () => {
 
 $("csv").onclick = () => {
     const rows = [
-        ["Category","Missing Word","Position","Network","Address","Balance","TxCount"]
+        ["Category","Missing Word","Position","Network","Address","Balance","TxCount","Error"]
     ];
 
     const pushRows = (list, category) => {
         for (const item of list) {
+            if (category === "MANUAL") {
+                for (const [network, address] of Object.entries(item.addresses || {})) {
+                    const err = item.checks && item.checks[network] && item.checks[network].error;
+                    rows.push([
+                        category,
+                        item.missing_word,
+                        item.missing_position,
+                        network,
+                        address,
+                        "",
+                        "",
+                        err || ""
+                    ]);
+                }
+                // USDT TRC20 هم اضافه کن
+                if (item.checks && item.checks.USDT_TRC20) {
+                    const err = item.checks.USDT_TRC20.error || "";
+                    rows.push([
+                        category,
+                        item.missing_word,
+                        item.missing_position,
+                        "USDT_TRC20",
+                        item.addresses.TRON,
+                        "",
+                        "",
+                        err
+                    ]);
+                }
+                continue;
+            }
+
             if (Object.keys(item.assets).length === 0) {
                 rows.push([category, item.missing_word, item.missing_position,
-                          "-", "-", "0", "0"]);
+                          "-", "-", "0", "0", ""]);
                 continue;
             }
             for (const [network, asset] of Object.entries(item.assets)) {
@@ -1144,7 +1343,8 @@ $("csv").onclick = () => {
                     network,
                     asset.address,
                     balance,
-                    asset.transaction_count !== undefined ? asset.transaction_count : ""
+                    asset.transaction_count !== undefined ? asset.transaction_count : "",
+                    ""
                 ]);
             }
         }
@@ -1153,6 +1353,7 @@ $("csv").onclick = () => {
     pushRows(resultsBalance, "BALANCE");
     pushRows(resultsHistory, "HISTORY");
     pushRows(resultsEmpty,   "EMPTY");
+    pushRows(resultsManual,  "MANUAL");
 
     const csv = rows.map(row =>
         row.map(value => '"' + String(value).replaceAll('"','""') + '"').join(",")
