@@ -133,7 +133,7 @@ button {
 
 <h2>Wallet Recovery Scanner</h2>
 
-<p>بررسی عبارت‌های معتبر، دارایی‌ها، تاریخچه تراکنش‌ها و عبارت‌های دارای خطای شبکه.</p>
+<p>بررسی عبارت‌های معتبر، دارایی‌ها و تاریخچه تراکنش‌ها (بدون سولانا).</p>
 
 <div class="warning">
 <strong>هشدار امنیتی:</strong>
@@ -184,22 +184,23 @@ placeholder="۱۱ کلمه انگلیسی را با فاصله وارد کن"></
 </div>
 <div id="resultsHistory"></div>
 
-<!-- ============ بخش ۳: خالی ============ -->
-<div class="section-title section-empty">
-⚪ ولت‌های خالی (بدون موجودی و بدون تاریخچه) (<span id="countEmpty">0</span>)
-</div>
-<div id="resultsEmpty"></div>
-
-<!-- ============ بخش ۴: نیازمند بررسی دستی ============ -->
+<!-- ============ بخش ۳: نیازمند بررسی دستی ============ -->
 <div class="section-title section-manual">
 ⚠ نیازمند بررسی دستی — خطای شبکه (<span id="countManual">0</span>)
 </div>
 <div id="resultsManual"></div>
 
+<!-- ============ بخش ۴: خالی ============ -->
+<div class="section-title section-empty">
+⚪ ولت‌های خالی (بدون موجودی و بدون تاریخچه) (<span id="countEmpty">0</span>)
+</div>
+<div id="resultsEmpty"></div>
+
 <p class="small">
-بررسی شبکه‌ها به صورت موازی انجام می‌شود.
+سولانا از این نسخه حذف شده است.
+بررسی شبکه‌های BTC، ETH، BNB، TRON و توکن‌های USDT/USDC انجام می‌شود.
 اگر بعضی شبکه‌ها خطای شبکه (مثل 429) بدهند، عبارت در بخش «نیازمند بررسی دستی» قرار می‌گیرد
-و آدرس عمومی هر شبکه + لینک کاوشگر نمایش داده می‌شود تا خودت بررسی کنی.
+و آدرس عمومی هر شبکه + لینک کاوشگر نمایش داده می‌شود.
 </p>
 
 </main>
@@ -235,13 +236,7 @@ import {
     secp256k1
 } from "https://esm.sh/@noble/curves@1.4.0/secp256k1";
 
-import {
-    ed25519
-} from "https://esm.sh/@noble/curves@1.4.0/ed25519";
-
-import {
-    base58 as base58Sol
-} from "https://esm.sh/@scure/base@1.1.7";
+/* ⚡ ed25519 و base58Sol حذف شدند چون سولانا حذف شد */
 
 
 const $ = id => document.getElementById(id);
@@ -253,7 +248,7 @@ let running = false;
 let resultsBalance  = [];
 let resultsHistory  = [];
 let resultsEmpty    = [];
-let resultsManual   = [];   // نیازمند بررسی دستی (خطای شبکه)
+let resultsManual   = [];
 
 const MAX_LIMIT = 500;
 
@@ -485,37 +480,7 @@ function tronAddress(seed) {
     return base58(checksum(payload));
 }
 
-async function hmacSHA512(key, message) {
-    const cryptoKey = await crypto.subtle.importKey(
-        "raw", key, { name: "HMAC", hash: "SHA-512" }, false, ["sign"]
-    );
-    const sig = await crypto.subtle.sign("HMAC", cryptoKey, message);
-    return new Uint8Array(sig);
-}
-
-async function solanaAddress(seed) {
-    const path = [44, 501, 0, 0];
-    const HARDENED = 0x80000000;
-    let I = await hmacSHA512(
-        new TextEncoder().encode("ed25519 seed"), seed
-    );
-    let key = I.slice(0, 32);
-    let chain = I.slice(32, 64);
-    for (const index of path) {
-        const idx = (index | HARDENED) >>> 0;
-        const data = new Uint8Array(37);
-        data[0] = 0;
-        data.set(key, 1);
-        data[33] = (idx >>> 24) & 0xff;
-        data[34] = (idx >>> 16) & 0xff;
-        data[35] = (idx >>> 8) & 0xff;
-        data[36] = idx & 0xff;
-        const out = await hmacSHA512(chain, data);
-        key = out.slice(0, 32);
-        chain = out.slice(32, 64);
-    }
-    return base58Sol.encode(ed25519.getPublicKey(key));
-}
+/* ⚡ hmacSHA512 و solanaAddress حذف شدند */
 
 /* ============ شبکه ============ */
 
@@ -627,53 +592,7 @@ function checkTRON_USDT(tronData) {
     return { raw:"0", balance:0 };
 }
 
-const SOLANA_RPC = "https://api.mainnet-beta.solana.com";
-const USDC_SOL_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-
-async function solanaRPC(method, params) {
-    const data = await fetchJSON(SOLANA_RPC, {
-        method:"POST",
-        headers:{ "Content-Type":"application/json" },
-        body:JSON.stringify({ jsonrpc:"2.0", id:1, method, params })
-    });
-    if (data.error) throw Error(data.error.message || "RPC error");
-    return data.result;
-}
-
-async function checkSOL(address) {
-    const [balanceRes, sigRes] = await Promise.all([
-        solanaRPC("getBalance", [address, { commitment:"confirmed" }]),
-        solanaRPC("getSignaturesForAddress",
-            [address, { limit: 1000 }]).catch(() => [])
-    ]);
-
-    const lamports = balanceRes && balanceRes.value ? balanceRes.value : 0;
-    const txCount = Array.isArray(sigRes) ? sigRes.length : 0;
-
-    return {
-        balance_lamports: String(lamports),
-        balance_SOL: Number(lamports) / 1e9,
-        transaction_count: txCount
-    };
-}
-
-async function checkUSDC_SOL(ownerAddress) {
-    const accounts = await solanaRPC("getTokenAccountsByOwner", [
-        ownerAddress,
-        { mint: USDC_SOL_MINT },
-        { encoding: "jsonParsed" }
-    ]);
-    let totalRaw = 0n;
-    if (accounts && Array.isArray(accounts.value)) {
-        for (const acc of accounts.value) {
-            try {
-                const amountStr = acc.account.data.parsed.info.tokenAmount.amount;
-                totalRaw += BigInt(amountStr);
-            } catch {}
-        }
-    }
-    return { raw: totalRaw.toString(), balance: Number(totalRaw) / 1e6 };
-}
+/* ⚡ Solana RPC و checkSOL و checkUSDC_SOL حذف شدند */
 
 /* ============ طبقه‌بندی ولت ============ */
 
@@ -685,7 +604,6 @@ function classifyWallet(result) {
     for (const [network, data] of Object.entries(result.checks)) {
         if (!data) continue;
         if (data.error) {
-            // "stopped" به‌خاطر توقف کاربر است، خطای شبکه نیست
             if (data.error !== "stopped") hasError = true;
             continue;
         }
@@ -702,16 +620,11 @@ function classifyWallet(result) {
             if (Number(data.balance_sun || 0) > 0) hasBalance = true;
             if (Number(data.transaction_count || 0) > 0) hasHistory = true;
         }
-        if (network === "SOL") {
-            if (Number(data.balance_lamports || 0) > 0) hasBalance = true;
-            if (Number(data.transaction_count || 0) > 0) hasHistory = true;
-        }
         if (network.startsWith("USDT_") || network.startsWith("USDC_")) {
             if (Number(data.balance || 0) > 0) hasBalance = true;
         }
     }
 
-    // ⚡ اگر هر شبکه‌ای خطای شبکه داد، به بخش «نیازمند بررسی دستی» می‌رود
     if (hasError) return "manual";
     if (hasBalance) return "balance";
     if (hasHistory) return "history";
@@ -724,7 +637,6 @@ function getExplorerUrl(network, address) {
     switch (network) {
         case "BTC_Legacy":
         case "BTC_NestedSegWit":
-            return "https://mempool.space/address/" + address;
         case "BTC_NativeSegWit":
             return "https://mempool.space/address/" + address;
         case "ETH":
@@ -738,9 +650,6 @@ function getExplorerUrl(network, address) {
         case "TRON":
         case "USDT_TRC20":
             return "https://tronscan.org/#/address/" + address;
-        case "SOL":
-        case "USDC_SOL":
-            return "https://solscan.io/account/" + address;
         default:
             return null;
     }
@@ -773,7 +682,6 @@ function renderCard(item, kind) {
 
     // ============ بخش ویژه برای حالت manual ============
     if (kind === "manual") {
-        // برای هر شبکه یک کارت با آدرس + لینک کاوشگر نمایش بده
         for (const [network, address] of Object.entries(item.addresses || {})) {
             const netBox = document.createElement("div");
             netBox.className = "manual-net";
@@ -798,7 +706,6 @@ function renderCard(item, kind) {
                 netBox.appendChild(link);
             }
 
-            // اگر این شبکه خطا داشت، پیام خطا را نشان بده
             const checkData = item.checks && item.checks[network];
             if (checkData && checkData.error) {
                 const errEl = document.createElement("div");
@@ -810,7 +717,6 @@ function renderCard(item, kind) {
             box.appendChild(netBox);
         }
 
-        // نمایش USDT TRC20 هم اگر خطا داشت
         if (item.checks && item.checks.USDT_TRC20 && item.checks.USDT_TRC20.error) {
             const netBox = document.createElement("div");
             netBox.className = "manual-net";
@@ -838,7 +744,7 @@ function renderCard(item, kind) {
         return box;
     }
 
-    // ============ بخش عادی (balance / history / empty) ============
+    // ============ بخش عادی ============
     for (const [network, asset] of Object.entries(item.assets || {})) {
         const section = document.createElement("div");
         section.style.borderTop = "1px solid #ddd";
@@ -866,11 +772,6 @@ function renderCard(item, kind) {
         if (asset.balance_TRX !== undefined) {
             const b = document.createElement("p");
             b.textContent = "موجودی TRX: " + asset.balance_TRX;
-            section.appendChild(b);
-        }
-        if (asset.balance_SOL !== undefined) {
-            const b = document.createElement("p");
-            b.textContent = "موجودی SOL: " + asset.balance_SOL;
             section.appendChild(b);
         }
         if (asset.balance_USDT !== undefined) {
@@ -908,16 +809,16 @@ function render() {
         $("resultsHistory").appendChild(renderCard(item, "history"));
     }
 
-    $("resultsEmpty").innerHTML = "";
-    $("countEmpty").textContent = resultsEmpty.length;
-    for (const item of resultsEmpty.slice().reverse()) {
-        $("resultsEmpty").appendChild(renderCard(item, "empty"));
-    }
-
     $("resultsManual").innerHTML = "";
     $("countManual").textContent = resultsManual.length;
     for (const item of resultsManual.slice().reverse()) {
         $("resultsManual").appendChild(renderCard(item, "manual"));
+    }
+
+    $("resultsEmpty").innerHTML = "";
+    $("countEmpty").textContent = resultsEmpty.length;
+    for (const item of resultsEmpty.slice().reverse()) {
+        $("resultsEmpty").appendChild(renderCard(item, "empty"));
     }
 }
 
@@ -976,16 +877,6 @@ function getPositiveAssets(result) {
                 };
             }
         }
-        if (network === "SOL") {
-            const balance = Number(data.balance_lamports || 0);
-            if (balance > 0) {
-                positive[network] = {
-                    address: result.addresses[network],
-                    balance_SOL: data.balance_SOL,
-                    transaction_count: data.transaction_count
-                };
-            }
-        }
         if (network.startsWith("USDT_") || network.startsWith("USDC_")) {
             const balance = Number(data.balance || 0);
             if (balance > 0) {
@@ -993,7 +884,6 @@ function getPositiveAssets(result) {
                 if (network === "USDT_TRC20") addrKey = "TRON";
                 else if (network === "USDT_BEP20" ||
                          network === "USDC_BEP20") addrKey = "BNB";
-                else if (network === "USDC_SOL") addrKey = "SOL";
 
                 const entry = { address: result.addresses[addrKey] };
                 if (network.startsWith("USDT_")) entry.balance_USDT = balance;
@@ -1034,12 +924,6 @@ function getHistoryInfo(result) {
                 transaction_count: data.transaction_count
             };
         }
-        if (network === "SOL" && Number(data.transaction_count || 0) > 0) {
-            info[network] = {
-                address: result.addresses[network],
-                transaction_count: data.transaction_count
-            };
-        }
     }
 
     return info;
@@ -1050,14 +934,13 @@ function getHistoryInfo(result) {
 async function processCandidate(candidateWords, position) {
     const mnemonic = candidateWords.join(" ");
     const seed = mnemonicToSeedSync(mnemonic);
-    const solAddr = await solanaAddress(seed);
 
+    /* ⚡ solAddr حذف شد */
     const addresses = {
         ...bitcoinAddresses(seed),
         ETH:  evmAddress(seed),
         BNB:  evmAddress(seed),
-        TRON: tronAddress(seed),
-        SOL:  solAddr
+        TRON: tronAddress(seed)
     };
 
     const ETH_RPC = "https://ethereum-rpc.publicnode.com";
@@ -1087,6 +970,7 @@ async function processCandidate(candidateWords, position) {
         })();
     };
 
+    /* ⚡ SOL و USDC_SOL حذف شدند */
     const tasks = [];
     tasks.push(wrap("BTC_Legacy",      () => checkBTC(addresses.BTC_Legacy)));
     tasks.push(wrap("BTC_NestedSegWit", () => checkBTC(addresses.BTC_NestedSegWit)));
@@ -1098,8 +982,6 @@ async function processCandidate(candidateWords, position) {
     tasks.push(wrap("USDT_BEP20", () => checkToken_EVM(BSC_RPC, addresses.BNB, USDT_BEP20, 18)));
     tasks.push(wrap("USDC_BEP20", () => checkToken_EVM(BSC_RPC, addresses.BNB, USDC_BEP20, 18)));
     tasks.push(wrap("TRON", () => checkTRON(addresses.TRON)));
-    tasks.push(wrap("SOL",  () => checkSOL(addresses.SOL)));
-    tasks.push(wrap("USDC_SOL", () => checkUSDC_SOL(addresses.SOL)));
 
     await Promise.all(tasks);
 
@@ -1183,7 +1065,7 @@ async function scan() {
                 missing_word: candidate[cursor.position],
                 missing_position: cursor.position + 1,
                 addresses: result.addresses,
-                checks: result.checks,   // ⚡ برای نمایش خطاها در بخش manual
+                checks: result.checks,
                 assets: {},
                 found_at: new Date().toISOString()
             };
@@ -1195,7 +1077,6 @@ async function scan() {
                 record.assets = getHistoryInfo(result);
                 resultsHistory.push(record);
             } else if (kind === "manual") {
-                // ⚡ هیچ asset‌ای ثبت نمی‌شود، فقط آدرس‌ها + checks (برای نمایش خطا)
                 resultsManual.push(record);
             } else {
                 record.assets = {};
@@ -1221,8 +1102,7 @@ async function scan() {
                 status(
                     "⚠ عبارت نیازمند بررسی دستی (خطای شبکه)\n" +
                     "کلمه: " + record.missing_word +
-                    "\nجایگاه: " + record.missing_position +
-                    "\nآدرس‌ها در بخش «نیازمند بررسی دستی» ذخیره شد."
+                    "\nجایگاه: " + record.missing_position
                 );
             }
 
@@ -1305,7 +1185,6 @@ $("csv").onclick = () => {
                         err || ""
                     ]);
                 }
-                // USDT TRC20 هم اضافه کن
                 if (item.checks && item.checks.USDT_TRC20) {
                     const err = item.checks.USDT_TRC20.error || "";
                     rows.push([
@@ -1332,7 +1211,6 @@ $("csv").onclick = () => {
                 if (asset.balance_BTC !== undefined) balance = asset.balance_BTC;
                 else if (asset.balance_native !== undefined) balance = asset.balance_native;
                 else if (asset.balance_TRX !== undefined) balance = asset.balance_TRX;
-                else if (asset.balance_SOL !== undefined) balance = asset.balance_SOL;
                 else if (asset.balance_USDT !== undefined) balance = asset.balance_USDT;
                 else if (asset.balance_USDC !== undefined) balance = asset.balance_USDC;
 
@@ -1352,8 +1230,8 @@ $("csv").onclick = () => {
 
     pushRows(resultsBalance, "BALANCE");
     pushRows(resultsHistory, "HISTORY");
-    pushRows(resultsEmpty,   "EMPTY");
     pushRows(resultsManual,  "MANUAL");
+    pushRows(resultsEmpty,   "EMPTY");
 
     const csv = rows.map(row =>
         row.map(value => '"' + String(value).replaceAll('"','""') + '"').join(",")
