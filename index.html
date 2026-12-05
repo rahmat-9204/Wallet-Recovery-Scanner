@@ -133,7 +133,7 @@ button {
 
 <h2>Wallet Recovery Scanner</h2>
 
-<p>بررسی عبارت‌های معتبر، دارایی‌ها و تاریخچه تراکنش‌ها (بدون سولانا).</p>
+<p>بررسی عبارت‌های معتبر، دارایی‌ها و تاریخچه تراکنش‌ها (اولویت با موجودی و تاریخچه).</p>
 
 <div class="warning">
 <strong>هشدار امنیتی:</strong>
@@ -197,10 +197,11 @@ placeholder="۱۱ کلمه انگلیسی را با فاصله وارد کن"></
 <div id="resultsEmpty"></div>
 
 <p class="small">
-سولانا از این نسخه حذف شده است.
-بررسی شبکه‌های BTC، ETH، BNB، TRON و توکن‌های USDT/USDC انجام می‌شود.
-اگر بعضی شبکه‌ها خطای شبکه (مثل 429) بدهند، عبارت در بخش «نیازمند بررسی دستی» قرار می‌گیرد
-و آدرس عمومی هر شبکه + لینک کاوشگر نمایش داده می‌شود.
+<strong>اولویت تشخیص:</strong>
+اگر حتی یک شبکه موجودی داشت → بخش «با موجودی».
+اگر هیچ‌کدام موجودی نداشت ولی حداقل یکی تاریخچه داشت → بخش «با تاریخچه».
+اگر هیچ‌کدام موجودی/تاریخچه نداشت و حداقل یکی خطا داد → بخش «نیازمند بررسی دستی».
+در غیر این صورت → بخش «خالی».
 </p>
 
 </main>
@@ -235,8 +236,6 @@ import {
 import {
     secp256k1
 } from "https://esm.sh/@noble/curves@1.4.0/secp256k1";
-
-/* ⚡ ed25519 و base58Sol حذف شدند چون سولانا حذف شد */
 
 
 const $ = id => document.getElementById(id);
@@ -480,8 +479,6 @@ function tronAddress(seed) {
     return base58(checksum(payload));
 }
 
-/* ⚡ hmacSHA512 و solanaAddress حذف شدند */
-
 /* ============ شبکه ============ */
 
 async function fetchJSON(url,options={}) {
@@ -592,9 +589,14 @@ function checkTRON_USDT(tronData) {
     return { raw:"0", balance:0 };
 }
 
-/* ⚡ Solana RPC و checkSOL و checkUSDC_SOL حذف شدند */
-
-/* ============ طبقه‌بندی ولت ============ */
+/* ============ ⚡ طبقه‌بندی ولت — اولویت جدید ============ */
+/*
+   اولویت:
+   1. اگر موجودی > 0 در هر شبکه‌ای → "balance"
+   2. اگر تاریخچه > 0 در هر شبکه‌ای → "history"
+   3. اگر خطای شبکه در هر شبکه‌ای → "manual"
+   4. وگرنه → "empty"
+*/
 
 function classifyWallet(result) {
     let hasBalance = false;
@@ -603,6 +605,7 @@ function classifyWallet(result) {
 
     for (const [network, data] of Object.entries(result.checks)) {
         if (!data) continue;
+
         if (data.error) {
             if (data.error !== "stopped") hasError = true;
             continue;
@@ -625,9 +628,10 @@ function classifyWallet(result) {
         }
     }
 
-    if (hasError) return "manual";
+    /* ⚡ ترتیب اولویت جدید */
     if (hasBalance) return "balance";
     if (hasHistory) return "history";
+    if (hasError) return "manual";
     return "empty";
 }
 
@@ -680,7 +684,7 @@ function renderCard(item, kind) {
     position.textContent = "جایگاه کلمه: " + item.missing_position;
     box.appendChild(position);
 
-    // ============ بخش ویژه برای حالت manual ============
+    /* ============ بخش manual ============ */
     if (kind === "manual") {
         for (const [network, address] of Object.entries(item.addresses || {})) {
             const netBox = document.createElement("div");
@@ -744,7 +748,7 @@ function renderCard(item, kind) {
         return box;
     }
 
-    // ============ بخش عادی ============
+    /* ============ بخش عادی ============ */
     for (const [network, asset] of Object.entries(item.assets || {})) {
         const section = document.createElement("div");
         section.style.borderTop = "1px solid #ddd";
@@ -935,7 +939,6 @@ async function processCandidate(candidateWords, position) {
     const mnemonic = candidateWords.join(" ");
     const seed = mnemonicToSeedSync(mnemonic);
 
-    /* ⚡ solAddr حذف شد */
     const addresses = {
         ...bitcoinAddresses(seed),
         ETH:  evmAddress(seed),
@@ -970,7 +973,6 @@ async function processCandidate(candidateWords, position) {
         })();
     };
 
-    /* ⚡ SOL و USDC_SOL حذف شدند */
     const tasks = [];
     tasks.push(wrap("BTC_Legacy",      () => checkBTC(addresses.BTC_Legacy)));
     tasks.push(wrap("BTC_NestedSegWit", () => checkBTC(addresses.BTC_NestedSegWit)));
